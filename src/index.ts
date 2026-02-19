@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import {
     CallToolRequestSchema,
     ErrorCode,
@@ -8,6 +9,7 @@ import {
     McpError,
 } from "@modelcontextprotocol/sdk/types.js";
 import axios, { AxiosInstance, AxiosError } from "axios";
+import express, { Request, Response } from "express";
 
 const API_TOKEN = process.env.SEVDESK_API_TOKEN;
 if (!API_TOKEN) {
@@ -84,17 +86,24 @@ class SevDeskClient {
 
 const sevdesk = new SevDeskClient(API_TOKEN);
 
-const server = new Server(
-    {
-        name: "sevdesk-mcp",
-        version: "1.0.0",
-    },
-    {
-        capabilities: {
-            tools: {},
+function createServer(): Server {
+    const server = new Server(
+        {
+            name: "sevdesk-mcp",
+            version: "1.0.0",
         },
-    }
-);
+        {
+            capabilities: {
+                tools: {},
+            },
+        }
+    );
+
+    registerHandlers(server);
+    return server;
+}
+
+function registerHandlers(server: Server) {
 
 server.setRequestHandler(ListToolsRequestSchema, async () => {
     return {
@@ -417,5 +426,42 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
 });
 
-const transport = new StdioServerTransport();
-await server.connect(transport);
+} // end registerHandlers
+
+const args = process.argv.slice(2);
+
+if (args.includes("--http")) {
+    const portIndex = args.indexOf("--port");
+    const port = portIndex !== -1 ? parseInt(args[portIndex + 1], 10) : 3000;
+
+    const app = express();
+
+    app.post("/mcp", async (req: Request, res: Response) => {
+        const server = createServer();
+        const transport = new StreamableHTTPServerTransport({
+            sessionIdGenerator: undefined,
+        });
+        res.on("close", () => {
+            transport.close();
+            server.close();
+        });
+        await server.connect(transport);
+        await transport.handleRequest(req, res);
+    });
+
+    app.get("/mcp", (_req: Request, res: Response) => {
+        res.status(405).json({ error: "SSE not supported in stateless mode" });
+    });
+
+    app.delete("/mcp", (_req: Request, res: Response) => {
+        res.status(405).json({ error: "Session termination not supported in stateless mode" });
+    });
+
+    app.listen(port, () => {
+        console.log(`Sevdesk MCP server listening on http://localhost:${port}/mcp`);
+    });
+} else {
+    const server = createServer();
+    const transport = new StdioServerTransport();
+    await server.connect(transport);
+}
